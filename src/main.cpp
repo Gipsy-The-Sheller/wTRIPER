@@ -70,9 +70,31 @@ int main(int argc, char* argv[]) {
 	auto sup = wtriper::computeRTSupport(tree, data);
 	std::cout << "[wtriper] total concordant=" << sup.totalConcordant
 	          << " discordant=" << sup.totalDiscordant << "\n";
-	std::cout << "[wtriper] tree with RT_SUPPORT: ";
-	tree.displaySimpleNewick<double, double>(std::cout, wtriper::RT_SUPPORT, "length");
-	std::cout << "\n";
+
+	// Complete rooted-triplet concordance factors (tCF1 / tCF2 / tCF3)
+	auto tcf = wtriper::computeTripletCF(tree, data);
+	std::cout << "[wtriper] NEXUS tree with tCF1/2/3:\n";
+	wtriper::detail::TCFWriteOptions tcfOpt;
+	tcfOpt.withFlow = true;
+	std::cout << wtriper::treeToNexusTCF(tree, "species_tree", tcfOpt);
+
+	// ASTRAL-like blob version: contract low-tCF1 / asymmetric nodes into polytomies
+	wtriper::BlobOptions blobOpt;
+	blobOpt.minTCF1 = 0.5;
+	blobOpt.contractAsymmetric = true;
+	blobOpt.withFlow = true;
+	std::cout << "[wtriper] NEXUS blob tree (tCF1<0.5 or |Z|>1.96 contracted):\n";
+	std::cout << wtriper::treeToNexusBlob(tree, "species_tree_blob", blobOpt);
+
+	// Coalescent-unit branch lengths (local sister tripartition tCFs)
+	auto cu = wtriper::estimateCULengths(tree, data);
+	std::cout << "[wtriper] NEXUS tree with CU branch lengths (" << cu.nValid << " internal edges):\n";
+	std::cout << wtriper::treeToNexusCU(tree, "species_tree_cu", true);
+
+	// Experimental TRIPER_NET: putative level-1 reticulation between branches
+	wtriper::TriperNetOptions netOpt;
+	auto net = wtriper::inferTriperNet(tree, data, netOpt);
+	std::cout << wtriper::triperNetReport(net);
 
 	// ------------------------------------------------------------------
 	// 3. Pre-counted triplets + horizontal triplet multipliers.

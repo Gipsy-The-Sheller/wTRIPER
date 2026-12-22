@@ -8,6 +8,9 @@ Draft implementation; work in progress.
 - `src/wtriper/data.hpp` — `SharedConstDataT` / `Element` chunked site-count data and `readAlignment` (FASTA / Phylip / file list)
 - `src/wtriper/score.hpp` — `TripletColor` (rooted three-leaf stepwise score; satisfies ASTER2's `STEPWISE_COLORABLE` and plugs into `StepwiseColorPlacement`)
 - `src/wtriper/support.hpp` — one-pass postorder DP for rooted-triplet concordance / discordance / support
+- `src/wtriper/tcf.hpp` — complete tCF1/tCF2/tCF3 annotation, NEXUS writer, ASTRAL-style blob/polytomy contraction, signed gene-flow direction (tCF2 − tCF3)
+- `src/wtriper/culength.hpp` — local-sister tripartition tCF → coalescent-unit (CU) branch-length estimation and NEXUS/Newick writer
+- `src/wtriper/triper_net.hpp` — experimental TRIPER_NET: level-1 reticulation detection from asymmetric rooted-triplet votes (excess-pair / clade-pair scoring)
 - `src/wtriper/weights.hpp` — vertical (site/rate) and horizontal (triplet) weighting functions
 - `src/wtriper/triplets.hpp` — pre-counted rooted triplets + triplet-multiplier injection (`treeScoreFromPrecounted`)
 - `src/wtriper/root_move.hpp` — `UnrootedView` + `BigPulleyMove` (geometric-decay root-reset operator)
