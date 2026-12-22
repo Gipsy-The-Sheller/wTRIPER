@@ -27,10 +27,24 @@
 //
 //  Only internal edges (n-2 of them) have local tripartition CFs; pendant
 //  edges and the root edge have no such estimate.
+//
+//  Substitution-unit (SU) branch lengths
+//  -------------------------------------
+//  Species-tree SU branch length uses substitutions per site as the time
+//  proxy: with theta = 4 N mu and x = 2 Delta / theta (coalescent units),
+//      Delta = theta * x / 2 = (3 kappa / 4) * x,   kappa = gamma / lambda_2.
+//  Under JC69 (gamma = 4/3, lambda_2 = 2/theta), kappa = 2 theta / 3.
+//  The expected *genealogical* branch length inside the edge is a different
+//  quantity: E[ell_e] = Delta + (1 - e^{-x}) / lambda_2
+//                     = (theta / 2) (x + 1 - e^{-x}).
+//  This file's SU estimator follows the user-confirmed species-tree definition
+//  Delta; it converts the current effective x (raw site-level local tCF, not
+//  yet substitution-attenuation corrected) via Delta = 3 kappa x / 4.
 // =============================================================================
 
 #include "tcf.hpp"
 #include <limits>
+#include <stdexcept>
 
 namespace wtriper {
 
@@ -39,6 +53,14 @@ static inline std::string const CU_TCF1 = "CU_tCF1";
 static inline std::string const CU_TCF2 = "CU_tCF2";
 static inline std::string const CU_TCF3 = "CU_tCF3";
 static inline std::string const CU_TOTAL = "CU_total";
+
+static inline std::string const SU_LENGTH = "SU_length";
+static inline std::string const SU_KAPPA = "SU_kappa";
+static inline std::string const SU_Q = "SU_q";
+static inline std::string const SU_TCF1 = "SU_tCF1";
+static inline std::string const SU_TCF2 = "SU_tCF2";
+static inline std::string const SU_TCF3 = "SU_tCF3";
+static inline std::string const SU_TOTAL = "SU_total";
 
 struct CULengthEntry {
 	double n1 = 0.0, n2 = 0.0, n3 = 0.0;
@@ -53,12 +75,37 @@ struct CULengthResult {
 	size_t nValid = 0;
 };
 
+struct SULengthEntry {
+	double n1 = 0.0, n2 = 0.0, n3 = 0.0;
+	double tCF1 = 0.0, tCF2 = 0.0, tCF3 = 0.0;
+	double x = 0.0;     // effective CU length (from raw local tCFs)
+	double q = 0.0;     // e^{-x}
+	double su = 0.0;    // species-tree branch length Delta = 3 kappa x / 4
+	bool valid = false;
+	double total() const noexcept { return n1 + n2 + n3; }
+};
+
+struct SULengthResult {
+	vector<SULengthEntry> byNode; // indexed in detail::preorder(tree)
+	size_t nValid = 0;
+	double kappa = 0.0;
+};
+
+// Convert a CU length x to species-tree SU length under JC69 scaling:
+// Delta = theta x / 2 = 3 kappa x / 4 (kappa = gamma / lambda_2 = 2 theta / 3).
+inline double suFromCUKappa(double x, double kappa) noexcept {
+	return 0.75 * kappa * x;
+}
+inline double kappaFromThetaJC69(double theta) noexcept {
+	return (2.0 / 3.0) * theta;
+}
+
 // Compute local-sister tripartition CFs for every non-root internal node and
-// estimate its CU branch length.
+// estimate its CU branch length (no node annotation yet).
 template<class DataClass>
-CULengthResult estimateCULengths(common::AnnotatedBinaryTree& tree,
-                                 DataClass const& data,
-                                 bool useSiteWeights = true) {
+CULengthResult computeLocalCULengths(common::AnnotatedBinaryTree& tree,
+                                     DataClass const& data,
+                                     bool useSiteWeights = true) {
 	using Tree = common::AnnotatedBinaryTree;
 	vector<Tree::Node*> nodes = detail::preorder(tree);
 	size_t nNodes = nodes.size();
@@ -138,7 +185,6 @@ CULengthResult estimateCULengths(common::AnnotatedBinaryTree& tree,
 		if (isLeaf[i] || i == rootId || sib[i] == (size_t)-1) continue;
 		auto& e = res.byNode[i];
 		double N = e.total();
-		Tree::Node* nd = nodes[i];
 		if (N <= 0.0) continue;
 		e.valid = true;
 		++res.nValid;
@@ -150,13 +196,83 @@ CULengthResult estimateCULengths(common::AnnotatedBinaryTree& tree,
 		if (ex <= 0.0) e.x = std::numeric_limits<double>::infinity();
 		else if (ex >= 1.0) e.x = 0.0;         // sampling noise at the boundary
 		else e.x = -std::log(ex);
+	}
+	return res;
+}
+
+inline void annotateCULengths(common::AnnotatedBinaryTree& tree,
+                              CULengthResult const& res) {
+	using Tree = common::AnnotatedBinaryTree;
+	vector<Tree::Node*> nodes = detail::preorder(tree);
+	for (size_t i = 0; i < nodes.size() && i < res.byNode.size(); ++i) {
+		auto const& e = res.byNode[i];
+		if (!e.valid) continue;
+		Tree::Node* nd = nodes[i];
 		nd->set<double>(CU_LENGTH, e.x);
 		nd->set<double>(CU_TCF1, e.tCF1);
 		nd->set<double>(CU_TCF2, e.tCF2);
 		nd->set<double>(CU_TCF3, e.tCF3);
-		nd->set<double>(CU_TOTAL, N);
+		nd->set<double>(CU_TOTAL, e.total());
+	}
+}
+
+// Compute local-sister tripartition CFs and estimate CU branch lengths,
+// annotating the tree with CU_* attributes.
+template<class DataClass>
+CULengthResult estimateCULengths(common::AnnotatedBinaryTree& tree,
+                                 DataClass const& data,
+                                 bool useSiteWeights = true) {
+	CULengthResult res = computeLocalCULengths(tree, data, useSiteWeights);
+	annotateCULengths(tree, res);
+	return res;
+}
+
+// Convert already-computed local CU entries to species-tree SU lengths and
+// annotate the tree with SU_* attributes.  The SU scale is Delta = 3 kappa x/4;
+// kappa = gamma / lambda_2 (kappa = 2 theta / 3 under JC69).  The input x is
+// the current effective CU length (raw site-level tCF, not attenuation-corrected).
+inline SULengthResult annotateSULengths(common::AnnotatedBinaryTree& tree,
+                                        CULengthResult const& cu,
+                                        double kappa) {
+	using Tree = common::AnnotatedBinaryTree;
+	if (!(kappa > 0.0) || !std::isfinite(kappa))
+		throw std::invalid_argument("wTRIPER: kappa must be finite and positive");
+	vector<Tree::Node*> nodes = detail::preorder(tree);
+	SULengthResult res;
+	res.kappa = kappa;
+	res.byNode.assign(nodes.size(), SULengthEntry{});
+	for (size_t i = 0; i < nodes.size() && i < cu.byNode.size(); ++i) {
+		auto const& ce = cu.byNode[i];
+		if (!ce.valid) continue;
+		auto& e = res.byNode[i];
+		e.n1 = ce.n1; e.n2 = ce.n2; e.n3 = ce.n3;
+		e.tCF1 = ce.tCF1; e.tCF2 = ce.tCF2; e.tCF3 = ce.tCF3;
+		e.x = ce.x;
+		e.q = std::isfinite(ce.x) ? std::exp(-ce.x) : 0.0;
+		e.su = std::isfinite(ce.x)
+			? suFromCUKappa(ce.x, kappa)
+			: std::numeric_limits<double>::infinity();
+		e.valid = true;
+		++res.nValid;
+		Tree::Node* nd = nodes[i];
+		nd->set<double>(SU_LENGTH, e.su);
+		nd->set<double>(SU_KAPPA, kappa);
+		nd->set<double>(SU_Q, e.q);
+		nd->set<double>(SU_TCF1, e.tCF1);
+		nd->set<double>(SU_TCF2, e.tCF2);
+		nd->set<double>(SU_TCF3, e.tCF3);
+		nd->set<double>(SU_TOTAL, e.total());
 	}
 	return res;
+}
+
+template<class DataClass>
+SULengthResult estimateSULengths(common::AnnotatedBinaryTree& tree,
+                                 DataClass const& data,
+                                 double kappa,
+                                 bool useSiteWeights = true) {
+	CULengthResult cu = estimateCULengths(tree, data, useSiteWeights);
+	return annotateSULengths(tree, cu, kappa);
 }
 
 // Newick/NEXUS writer with CU branch lengths on internal edges (and optional
@@ -202,6 +318,58 @@ inline std::string treeToNexusCU(common::AnnotatedBinaryTree const& tree,
 	std::ostringstream os;
 	os << "#NEXUS\nBEGIN TREES;\n  TREE " << treeName << " = [&R] "
 	   << treeToNewickCU(tree, withTCF, precision) << "\nEND;\n";
+	return os.str();
+}
+
+// Newick/NEXUS writer with species-tree SU branch lengths (Delta = 3 kappa x/4)
+// on internal edges.  Pendant edges and the root edge have no local-tripartition
+// estimate and are left without length.
+inline void writeSUNode(common::AnnotatedBinaryTree::Node* nd,
+                        common::AnnotatedBinaryTree::Node* root,
+                        bool withTCF, int precision, std::ostream& os) {
+	using Tree = common::AnnotatedBinaryTree;
+	if (nd->isLeaf()) {
+		os << detail::nexusLabel(nd->get<size_t>(Tree::LEAF_ID));
+		return;
+	}
+	os << "(";
+	writeSUNode(nd->leftChild(), root, withTCF, precision, os);
+	os << ",";
+	writeSUNode(nd->rightChild(), root, withTCF, precision, os);
+	os << ")";
+	if (nd != root && nd->has<double>(SU_LENGTH)) {
+		double su = nd->get<double>(SU_LENGTH);
+		if (withTCF && nd->has<double>(SU_TCF1)) {
+			os << "[&tCF1=" << detail::fmtCF(nd->get<double>(SU_TCF1), precision)
+			   << ",tCF2=" << detail::fmtCF(nd->get<double>(SU_TCF2), precision)
+			   << ",tCF3=" << detail::fmtCF(nd->get<double>(SU_TCF3), precision);
+			if (nd->has<double>(CU_LENGTH)) {
+				double cu = nd->get<double>(CU_LENGTH);
+				os << ",CU=" << (std::isfinite(cu) ? detail::fmtCF(cu, precision)
+				                                   : std::string("inf"));
+			}
+			os << ",SU=" << (std::isfinite(su) ? detail::fmtCF(su, precision)
+			                                  : std::string("inf"))
+			   << "]";
+		}
+		if (std::isfinite(su)) os << ":" << detail::fmtCF(su, precision);
+	}
+}
+
+inline std::string treeToNewickSU(common::AnnotatedBinaryTree const& tree,
+                                  bool withTCF = true, int precision = 6) {
+	std::ostringstream os;
+	if (!tree.empty()) writeSUNode(tree.root(), tree.root(), withTCF, precision, os);
+	os << ";";
+	return os.str();
+}
+
+inline std::string treeToNexusSU(common::AnnotatedBinaryTree const& tree,
+                                 std::string const& treeName = "species_tree_su",
+                                 bool withTCF = true, int precision = 6) {
+	std::ostringstream os;
+	os << "#NEXUS\nBEGIN TREES;\n  TREE " << treeName << " = [&R] "
+	   << treeToNewickSU(tree, withTCF, precision) << "\nEND;\n";
 	return os.str();
 }
 

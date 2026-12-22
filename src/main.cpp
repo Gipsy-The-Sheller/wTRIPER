@@ -1,11 +1,12 @@
 // Minimal wTRIPER draft driver / smoke test.
 //
-//   usage: wtriper <alignment>
+//   usage: wtriper <alignment> [kappa]
 //
 // Reuses ASTER2's AlignmentParser + AnnotatedBinaryTree + StepwiseColorPlacement.
 // Steps: read alignment -> optional vertical weights -> greedy random-order
 // placement using the rooted-triplet TripletColor -> score -> RT support ->
-// one BigPulley root move demo.
+// one BigPulley root move demo.  If kappa = gamma / lambda_2 is supplied
+// (kappa = 2 theta / 3 under JC69), also writes the SU branch-length NEXUS.
 
 #include "wtriper/wtriper.hpp"
 #include "placement_algorithm.hpp"
@@ -14,7 +15,7 @@
 
 int main(int argc, char* argv[]) {
 	if (argc < 2) {
-		std::cerr << "usage: wtriper <alignment>\n";
+		std::cerr << "usage: wtriper <alignment> [kappa]\n";
 		return 1;
 	}
 	std::string file = argv[1];
@@ -90,6 +91,15 @@ int main(int argc, char* argv[]) {
 	auto cu = wtriper::estimateCULengths(tree, data);
 	std::cout << "[wtriper] NEXUS tree with CU branch lengths (" << cu.nValid << " internal edges):\n";
 	std::cout << wtriper::treeToNexusCU(tree, "species_tree_cu", true);
+
+	// Species-tree SU branch lengths: Delta = 3 kappa x / 4 (JC69: kappa = 2 theta/3)
+	if (argc >= 3) {
+		double kappa = std::stod(argv[2]);
+		auto su = wtriper::annotateSULengths(tree, cu, kappa);
+		std::cout << "[wtriper] NEXUS tree with species-tree SU branch lengths (kappa="
+		          << kappa << ", " << su.nValid << " internal edges):\n";
+		std::cout << wtriper::treeToNexusSU(tree, "species_tree_su", true);
+	}
 
 	// Experimental TRIPER_NET: putative level-1 reticulation between branches
 	wtriper::TriperNetOptions netOpt;

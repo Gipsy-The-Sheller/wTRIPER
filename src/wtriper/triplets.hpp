@@ -30,17 +30,28 @@ namespace wtriper {
 
 // For each unordered triple a < b < c, three site-vote counts:
 //   [0] = votes for ab|c,  [1] = votes for ac|b,  [2] = votes for bc|a.
+// `voteSquares` stores the same three entries as sums of squared site weights
+// (for unit weights it equals `votes`); it supplies the site-level variance
+// proxy |q_i - q_j| / sqrt(voteSquares_i + voteSquares_j) even when vertical
+// weights are non-unit.
 // Stored densely for the minimal draft (small n); only canonical a<b<c slots
 // are filled, read via voteForPair().
 struct PrecountedTriplets {
 	size_t nTaxa = 0;
-	vector<array<double, 3> > votes; // flat (nTaxa)^3
+	vector<array<double, 3> > votes;       // flat (nTaxa)^3
+	vector<array<double, 3> > voteSquares; // sum of sw^2 per topology
 
 	array<double, 3>& canonical(size_t a, size_t b, size_t c) noexcept {
 		return votes[(a * nTaxa + b) * nTaxa + c];
 	}
 	array<double, 3> const& canonical(size_t a, size_t b, size_t c) const noexcept {
 		return votes[(a * nTaxa + b) * nTaxa + c];
+	}
+	array<double, 3>& canonicalSq(size_t a, size_t b, size_t c) noexcept {
+		return voteSquares[(a * nTaxa + b) * nTaxa + c];
+	}
+	array<double, 3> const& canonicalSq(size_t a, size_t b, size_t c) const noexcept {
+		return voteSquares[(a * nTaxa + b) * nTaxa + c];
 	}
 };
 
@@ -50,6 +61,7 @@ PrecountedTriplets buildPrecountedTriplets(DataClass const& data) {
 	pt.nTaxa = data.nTaxa();
 	size_t n = pt.nTaxa;
 	pt.votes.assign(n * n * n, array<double, 3>{ 0.0, 0.0, 0.0 });
+	pt.voteSquares.assign(n * n * n, array<double, 3>{ 0.0, 0.0, 0.0 });
 	index_t L = data.nGenomePos;
 	if (n < 3 || L <= 0) return pt;
 
@@ -85,26 +97,28 @@ PrecountedTriplets buildPrecountedTriplets(DataClass const& data) {
 		signed char const* pb = base.data() + b * (size_t)L;
 		signed char const* pc = base.data() + c * (size_t)L;
 		double q0 = 0.0, q1 = 0.0, q2 = 0.0;
+		double s0 = 0.0, s1 = 0.0, s2 = 0.0;
 		if (uniformW) {
 			for (index_t j = 0; j < L; ++j) {
 				int xa = pa[j], xb = pb[j], xc = pc[j];
 				if (xa < 0 || xb < 0 || xc < 0) continue;
-				if (xa == xb && xb != xc) q0 += 1.0;
-				else if (xa == xc && xa != xb) q1 += 1.0;
-				else if (xb == xc && xa != xb) q2 += 1.0;
+				if (xa == xb && xb != xc) { q0 += 1.0; s0 += 1.0; }
+				else if (xa == xc && xa != xb) { q1 += 1.0; s1 += 1.0; }
+				else if (xb == xc && xa != xb) { q2 += 1.0; s2 += 1.0; }
 			}
 		}
 		else {
 			for (index_t j = 0; j < L; ++j) {
 				int xa = pa[j], xb = pb[j], xc = pc[j];
 				if (xa < 0 || xb < 0 || xc < 0) continue;
-				double w = sw[j];
-				if (xa == xb && xb != xc) q0 += w;
-				else if (xa == xc && xa != xb) q1 += w;
-				else if (xb == xc && xa != xb) q2 += w;
+				double w = sw[j], w2 = w * w;
+				if (xa == xb && xb != xc) { q0 += w; s0 += w2; }
+				else if (xa == xc && xa != xb) { q1 += w; s1 += w2; }
+				else if (xb == xc && xa != xb) { q2 += w; s2 += w2; }
 			}
 		}
 		pt.canonical(a, b, c) = { q0, q1, q2 };
+		pt.canonicalSq(a, b, c) = { s0, s1, s2 };
 	}
 	return pt;
 }

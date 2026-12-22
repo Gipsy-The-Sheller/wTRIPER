@@ -8,7 +8,7 @@
 //   triplets.hpp  : pre-counted rooted triplets + triplet-multiplier injection
 //   support.hpp   : postorder DP for rooted-triplet concordance/discordance/support
 //   tcf.hpp       : complete tCF1/tCF2/tCF3 annotation + NEXUS/blob writers
-//   culength.hpp  : local-sister tCF -> coalescent-unit (CU) branch lengths
+//   culength.hpp  : local-sister tCF -> coalescent-unit (CU) and species-tree substitution-unit (SU) branch lengths
 //   triper_net.hpp: experimental level-1 reticulation detection (TRIPER_NET)
 //   root_move.hpp : BigPulleyMove (geometric-decay extended root-reset operator)
 

@@ -13,6 +13,8 @@ bench/__pycache__/
 bench/*.tre
 bench/*.log
 bench/results*
+bench/su_compare/*_caster_site.tre
+bench/test50_trees.txt
 
 # os/editor
 .DS_Store

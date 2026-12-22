@@ -118,15 +118,32 @@ inline void setFisherBinWeights(VerticalWeights& vw,
                                 vector<double> const& delta,
                                 vector<double> const& var) noexcept {
 	if (vw.binWeight.size() != delta.size() || delta.size() != var.size()) return;
+	vector<double> raw(delta.size(), 0.0);
+	for (size_t b = 0; b < delta.size(); ++b)
+		raw[b] = (var[b] > 0.0) ? std::max(0.0, delta[b]) / var[b] : 0.0;
+
+	size_t nNonEmpty = 0;
+	if (!vw.binOfPos.empty()) {
+		vector<char> seen(delta.size(), 0);
+		for (int b : vw.binOfPos)
+			if (b >= 0 && (size_t)b < seen.size()) seen[(size_t)b] = 1;
+		for (size_t b = 0; b < delta.size(); ++b) {
+			if (seen[b]) ++nNonEmpty;
+			else raw[b] = 0.0; // empty bin has no sites -> zero weight
+		}
+	}
+	else {
+		// No site-bin assignment available: fall back to positive-variance bins.
+		for (size_t b = 0; b < delta.size(); ++b)
+			if (var[b] > 0.0) ++nNonEmpty;
+	}
 	double sum = 0.0;
-	for (size_t b = 0; b < delta.size(); ++b) {
-		vw.binWeight[b] = (var[b] > 0.0) ? std::max(0.0, delta[b]) / var[b] : 0.0;
-		sum += vw.binWeight[b];
+	for (double w : raw) sum += w;
+	if (sum > 0.0 && nNonEmpty > 0) {
+		double scale = (double)nNonEmpty / sum;
+		for (double& w : raw) w *= scale;
 	}
-	if (sum > 0.0) {
-		double scale = (double)delta.size() / sum;
-		for (double& w : vw.binWeight) w *= scale;
-	}
+	vw.binWeight = std::move(raw);
 }
 
 template<class DataClass>

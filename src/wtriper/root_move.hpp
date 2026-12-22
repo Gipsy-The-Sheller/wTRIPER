@@ -15,11 +15,18 @@
 //    - rootEdgeDistance(): BFS distance from the current root edge
 //
 //  BigPulleyMove:
-//    pick a new root edge e with probability proportional to lambda^{d(e)},
-//    where d(e) = max(dist[u], dist[v]) is the edge distance from the current
-//    root edge (line-graph distance) and lambda < 1/2 keeps the normalizer
-//    bounded on balanced trees (the "gentle" root move discussed earlier).
-//    The unrooted topology is unchanged; only the root position moves.
+//    pick a new root edge e != current root edge with probability proportional
+//    to lambda^{d(e)}, where d(e) = max(dist[u], dist[v]) is the edge distance
+//    from the current root edge (line-graph distance) and lambda < 1/2 keeps
+//    the normalizer bounded on balanced trees (the "gentle" root move).
+//    Skipping the current root edge avoids a self-loop with weight 1 (which
+//    otherwise has probability >= 1/3 for lambda = 0.25); all candidates then
+//    have d >= 1.  The unrooted topology is unchanged; only the root moves.
+//
+//  NOTE for MCMC: this proposal is not symmetric because the normalizer
+//  Z_T = sum_{f != e} lambda^{d_T(e,f)} depends on the current root edge;
+//  a Metropolis-Hastings acceptance ratio must include Z_T / Z_T' (or use a
+//  symmetric proposal).  Hill climbing / annealing does not need this factor.
 // =============================================================================
 
 #include "common.hpp"
@@ -140,6 +147,11 @@ struct BigPulleyMove {
 		for (int u = 0; u < (int)g.v.size(); ++u) {
 			for (int w : g.v[(size_t)u].adj) {
 				if (u < w) {
+					// Skip the current root edge: d = 0 there and lambda^0 = 1
+					// would create a large self-loop probability.
+					bool isCurrent = (u == g.rootU && w == g.rootV) ||
+					                 (u == g.rootV && w == g.rootU);
+					if (isCurrent) continue;
 					int d = std::max(dist[(size_t)u], dist[(size_t)w]);
 					double wt = std::pow(lambda, (double)d);
 					edges.push_back({ u, w, wt });

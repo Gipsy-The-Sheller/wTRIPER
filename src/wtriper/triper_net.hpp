@@ -18,9 +18,12 @@
 //  Heuristic implemented here:
 //    1. Count votes for every unordered taxon triple (PrecountedTriplets).
 //    2. For each triple, compare the two discordant rooted topologies:
-//         delta = |N_d1 - N_d2| / N,   z = |N_d1 - N_d2| / sqrt(N_d1 + N_d2)
-//       and keep triples passing (minAbsDelta, minZ, minTotal).  The cherry
-//       pair of the excess topology gives an "excess pair" {x,y}; the remaining
+//         delta = |N_d1 - N_d2| / N,
+//         z = |N_d1 - N_d2| / sqrt(Q_d1 + Q_d2)
+//       where Q_i is the sum of squared site weights voting topology i
+//       (site-level variance proxy; equals N_i for unit site weights), and
+//       keep triples passing (minAbsDelta, minZ, minTotal).  The cherry pair
+//       of the excess topology gives an "excess pair" {x,y}; the remaining
 //       taxon z is the third/outgroup taxon.
 //    3. Enumerate candidate branches (clades) of the species tree (all non-root
 //       nodes, including leaves); for each disjoint clade pair (A,B), score the
@@ -137,6 +140,9 @@ TriperNetResult inferTriperNet(common::AnnotatedBinaryTree& tree,
 		return u;
 	};
 	auto lcaDepth = [&](size_t ta, size_t tb) {
+		if (ta >= nTaxa || tb >= nTaxa) return (size_t)0;
+		if (taxonNode[ta] == (size_t)-1 || taxonNode[tb] == (size_t)-1)
+			return (size_t)0;
 		return (size_t)depth[lcaIdx(taxonNode[ta], taxonNode[tb])];
 	};
 
@@ -154,6 +160,8 @@ TriperNetResult inferTriperNet(common::AnnotatedBinaryTree& tree,
 	for (size_t a = 0; a < nTaxa; ++a) {
 		for (size_t b = a + 1; b < nTaxa; ++b) {
 			for (size_t c = b + 1; c < nTaxa; ++c) {
+				if (taxonNode[a] == (size_t)-1 || taxonNode[b] == (size_t)-1 ||
+				    taxonNode[c] == (size_t)-1) continue;
 				auto const& qv = pt.canonical(a, b, c);
 				double tot = qv[0] + qv[1] + qv[2];
 				if (tot < opt.minTotal) continue;
@@ -163,16 +171,17 @@ TriperNetResult inferTriperNet(common::AnnotatedBinaryTree& tree,
 				if (dab >= dac && dab >= dbc) treeIdx = 0;       // ab|c
 				else if (dac >= dab && dac >= dbc) treeIdx = 1;  // ac|b
 				else treeIdx = 2;                                // bc|a
-				int d1 = (treeIdx == 0) ? 1 : 0;
-				int d2 = (treeIdx == 2) ? 1 : 2;
-				// ensure d1,d2 are the two indices != treeIdx
-				if (treeIdx == 1) { d1 = 0; d2 = 2; }
-				else if (treeIdx == 0) { d1 = 1; d2 = 2; }
+				// d1,d2 are the two indices != treeIdx
+				int d1 = 0, d2 = 1;
+				if (treeIdx == 0) { d1 = 1; d2 = 2; }
+				else if (treeIdx == 1) { d1 = 0; d2 = 2; }
 				else { d1 = 0; d2 = 1; }
 				double diff = qv[d1] - qv[d2];
 				double ad = std::fabs(diff) / tot;
-				double z = (qv[d1] + qv[d2] > 0.0)
-					? std::fabs(diff) / std::sqrt(qv[d1] + qv[d2]) : 0.0;
+				auto const& sq = pt.canonicalSq(a, b, c);
+				double varProxy = sq[d1] + sq[d2];
+				double z = (varProxy > 0.0)
+					? std::fabs(diff) / std::sqrt(varProxy) : 0.0;
 				if (ad < opt.minAbsDelta || z < opt.minZ) continue;
 				int ex = (diff >= 0) ? d1 : d2;
 				size_t x, y, zt;

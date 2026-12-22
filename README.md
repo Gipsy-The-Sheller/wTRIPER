@@ -9,7 +9,7 @@ Draft implementation; work in progress.
 - `src/wtriper/score.hpp` — `TripletColor` (rooted three-leaf stepwise score; satisfies ASTER2's `STEPWISE_COLORABLE` and plugs into `StepwiseColorPlacement`)
 - `src/wtriper/support.hpp` — one-pass postorder DP for rooted-triplet concordance / discordance / support
 - `src/wtriper/tcf.hpp` — complete tCF1/tCF2/tCF3 annotation, NEXUS writer, ASTRAL-style blob/polytomy contraction, signed gene-flow direction (tCF2 − tCF3)
-- `src/wtriper/culength.hpp` — local-sister tripartition tCF → coalescent-unit (CU) branch-length estimation and NEXUS/Newick writer
+- `src/wtriper/culength.hpp` — local-sister tripartition tCF → coalescent-unit (CU) branch lengths and species-tree substitution-unit (SU, $\Delta=\theta x/2=3\kappa x/4$) branch lengths, with NEXUS/Newick writers
 - `src/wtriper/triper_net.hpp` — experimental TRIPER_NET: level-1 reticulation detection from asymmetric rooted-triplet votes (excess-pair / clade-pair scoring)
 - `src/wtriper/weights.hpp` — vertical (site/rate) and horizontal (triplet) weighting functions
 - `src/wtriper/triplets.hpp` — pre-counted rooted triplets + triplet-multiplier injection (`treeScoreFromPrecounted`)
@@ -18,6 +18,7 @@ Draft implementation; work in progress.
 - `third_party/aster2/` — headers copied from ASTER2 (AnnotatedBinaryTree, AlignmentParser, stepwise colorable placement, thread pool)
 - `bench/bench_wtriper.cpp` — minimal wTRIPER benchmark driver (random-order placement starts + root-position refinement)
 - `bench/run_bench.py` — SimPhy + AliSim(HKY) simulation and wTRIPER vs CASTER-site benchmark harness
+- `bench/compare_su_local.py` — local 49-rep TRIPER (rooted-triplet Fourier) vs CASTER-site per-branch SU comparison and scatter plot
 - `tests/tiny.fa` — tiny smoke-test alignment
 
 ## Build
@@ -34,6 +35,114 @@ g++ -std=c++20 -O2 -static -pthread -I third_party/aster2 -I src src/main.cpp -o
 g++ -std=c++20 -Ofast -march=native -static -pthread -I third_party/aster2 -I src \
     bench/bench_wtriper.cpp -o bench/bench_wtriper
 ```
+
+## 枝长估计：CU 与 SU
+
+### 1. Coalescent-unit（CU）枝长
+
+`src/wtriper/culength.hpp` 中的 `estimateCULengths(tree, data, useSiteWeights)` 对每个非根内部节点 $v$ 使用局部 sister tripartition：
+
+$$
+A = \mathrm{leaves}(\mathrm{left}(v)),\quad
+B = \mathrm{leaves}(\mathrm{right}(v)),\quad
+C = \mathrm{leaves}(\mathrm{sibling}(v)).
+$$
+
+对任意 $a\in A,b\in B,c\in C$，诱导 rooted triplet 满足 $\mathrm{LCA}(a,b)=v$、$\mathrm{LCA}(a,b,c)=\mathrm{parent}(v)$，因此其内部枝恰好是边 $e=(v,\mathrm{parent}(v))$，长度为 $\Delta_e$（溯祖单位 $x_e=2\Delta_e/\theta$）。纯 MSC + JC69 下（基因树 CF 或经替换修正后的 CF）：
+
+$$
+\mathrm{tCF}_1 = 1-\frac{2}{3}e^{-x_e},\qquad
+\mathrm{tCF}_2=\mathrm{tCF}_3=\frac{1}{3}e^{-x_e}.
+$$
+
+对每个节点统计局部票数 $N_1,N_2,N_3$（$N=N_1+N_2+N_3$），则
+
+$$
+\hat q = e^{-\hat x_e} = \frac{3(N_2+N_3)}{2N}
+= \frac{3}{2}(1-\mathrm{tCF}_1),
+$$
+
+$$
+\hat x_e = -\ln \hat q
+= -\ln\left(\frac{3(N_2+N_3)}{2N}\right).
+$$
+
+若 $\hat q\le 0$，令 $\hat x_e=+\infty$；若 $\hat q\ge 1$（边界采样噪声），钳制到 $\hat x_e=0$。局部三划分只覆盖内部边；pendant 边与根上方没有对应的局部 tripartition 估计。
+
+### 2. 物种树 substitution-unit（SU）枝长
+
+物种树的 SU 枝长定义为用每位点替换数作为时间代理量衡量的物种枝长：
+
+$$
+\Delta_e=\mu(t_{\mathrm{parent}(v)}-t_v),\qquad
+x_e=\frac{2\Delta_e}{\theta}
+\quad\Longrightarrow\quad
+\Delta_e=\frac{\theta}{2}x_e=\frac{3\kappa}{4}x_e,
+$$
+
+其中
+
+$$
+\kappa=\frac{\gamma}{\lambda_2}=\frac{2\theta}{3}
+\quad(\text{JC69},\ \gamma=4/3,\ \lambda_2=2/\theta).
+$$
+
+注意这与“该物种枝区间内的平均基因树/谱系总长度”不同；后者是
+
+$$
+\mathbb{E}[\ell_e]
+=\Delta_e+\frac{1-e^{-x_e}}{\lambda_2}
+=\frac{\theta}{2}\left(x_e+1-e^{-x_e}\right),
+$$
+
+其导数为 $\partial\mathbb{E}[\ell_e]/\partial x_e
+=\frac{\theta}{2}(1+e^{-x_e})$，而物种树 SU 的导数是
+$\partial\Delta_e/\partial x_e=\theta/2$。本项目的 SU 输出采用物种树 $\Delta_e$ 口径。
+
+实现与接口：
+
+- `estimateSULengths(tree, data, kappa, useSiteWeights)`
+  先计算 local CU，再调用 `annotateSULengths`；
+- `annotateSULengths(tree, cu, kappa)`
+  将已有 local CU 结果转换为 SU，并对 $\kappa\le 0$ 或非有限值抛异常；
+- 节点属性：`SU_length`、`SU_kappa`、`SU_q`、`SU_tCF1/2/3`、`SU_total`；
+- `treeToNewickSU` / `treeToNexusSU`
+  在内部边上输出 `:SU`，注释中保留 `tCF1/2/3`、`CU` 与 `SU`；
+- `src/main.cpp` 支持 `wtriper <alignment> [kappa]`，提供 $\kappa$ 时同时输出 CU 与 SU 的 NEXUS 树。
+
+当前 `estimateSULengths` 使用的 $x_e$ 仍来自 raw site-level local tCF，属于有效 CU 长度；由于替换会衰减 site tCF（见附录 A），它尚未包含替换衰减修正。要做严格 SU 校准，需要把衰减修正后的 $x_e$ 传入 `annotateSULengths`，或直接由局部三划分的完整 site-pattern 类做矩反演。`bench/compare_su_local.py` 给出了后者在本地 49 reps 上的实现：对每个 local tripartition 聚合 $L_1,L_2,L_3,L_4$ 四类位点模式，在 JC69 下解出 $M_1,M_2$（由 $L_2,L_3,L_4$ 的三个线性方程），再用
+
+$$
+\Delta_{\mathrm{Fourier}}
+=\frac{\ln M_1-\ln M_2}{2\gamma}
+$$
+
+得到 SU 枝长，并与 ASTER 的 `caster-site_branchlength_experimental.exe` 的逐枝 SU 在 343 条内部枝上比较（49 reps，剔除 `RF=2` 的 rep037）：Pearson $r=0.99992$，斜率 $1.039$，RMSE $=0.00298$。
+
+## Level-1 网络推断与 TRIPER_NET
+
+`src/wtriper/triper_net.hpp` 中的 `inferTriperNet(tree, data, opt)` 是实验性的 level-1 网状演化检测器，基本信号来自 rooted-triplet CF 的不对称：
+
+$$
+\delta = \mathrm{tCF}_2-\mathrm{tCF}_3,\qquad
+Z = \frac{N_2-N_3}{\sqrt{\sum_{\text{site}}[\mathrm{sw}(n_{2,\text{site}}-n_{3,\text{site}})]^2}},
+$$
+
+其中 `tcf.hpp` 的 `computeTripletCF` 已对每个非根内部节点计算完整的 `tCF1/tCF2/tCF3`、`delta`、`z` 和方向标签 `GF_dir`（`L-O`、`R-O` 或 `none`）；`BlobOptions` 可把 `tCF1 < minTCF1` 或 $|Z|>\mathrm{asymZ}$ 的节点收缩为 ASTRAL 风格的 blob/polytomy。
+
+TRIPER_NET 的最小 heuristic 流程：
+
+1. 用 `buildPrecountedTriplets` 预统计所有无序三元组的三路 rooted-triplet 票数；
+2. 对每个三元组，由物种树叶节点 LCA 深度确定物种树显示的拓扑；比较另外两个 discordant 拓扑的票数差
+   $$
+   \Delta_{abc}=\frac{|q_{d_1}-q_{d_2}|}{q_0+q_1+q_2},\qquad
+   Z_{abc}=\frac{|q_{d_1}-q_{d_2}|}{\sqrt{Q_{d_1}+Q_{d_2}}},
+   $$
+   其中 $Q_i$ 是 `PrecountedTriplets::voteSquares` 中拓扑 $i$ 的平方 site 权重和（unit weights 时 $Q_i=q_i$）。超过 `minAbsDelta`、`minZ`、`minTotal` 的三元组保留，其超额拓扑的 cherry 对记为 `{x,y}`；
+3. 枚举物种树中所有互不相交的 clade 对 $(A,B)$，对每个 clade 对累加满足“超额 cherry 对跨 $A,B$，且第三个分类单元在 $A\cup B$ 外”的三元组的 $\Delta_{abc}$；并列时取总 clade 大小较小者；
+4. 返回最佳 clade 对 `cladeA/cladeB`、支持三元组列表、`nSupport`、`score` 和 `meanAbsDelta`，可用 `triperNetReport` 打印。
+
+已知限制：这是启发式而非已校准的 NANUQ/NANUQ+ 检验；一次只定位一个最高的 level-1 reticulation（矩形）；最坏复杂度为 $O(n^5)$；$Z$ 使用位点级方差代理，假设位点近似独立（强连锁/重组块下需 block bootstrap 或有效样本量校正）；替换/碱基频率不对称也可能导致 $\mathrm{tCF}_2\ne\mathrm{tCF}_3$，因此 `TRIPER_NET` 的检出应结合 `tCF` 注释、blob 收缩与显著性阈值一起解释。
 
 ## License
 
@@ -293,18 +402,23 @@ $$
 
    $w_{abc}$ 不改变单个 triplet 内部的三路票比，只在 triplet 之间重新分配权重；且可在比对扫描结束后注入，使搜索阶段与 $L$ 解耦。
 
-**一致性条件.** 设 $T^*$ 是真物种树，$w_j\ge0$ 为不依赖候选树拓扑方向的外生权重（或数据依赖但 $\hat w_j\to w_j^*>0$，并且用交叉拟合使权重与打分噪声独立）。对任意 $T\ne T^*$，至少有一个 triplet 的解析与 $T^*$ 不同，且在该 triplet 上 $T$ 投给少数拓扑，期望差为 $\delta_j=p_C-p_A>0$。因此
+**一致性条件.** 设 $T_{\mathrm{true}}$ 是真物种树，$w_j\ge 0$ 为不依赖候选树拓扑方向的外生权重（或数据依赖但 $\hat w_j\to w_j^{\mathrm{opt}}>0$，并且用交叉拟合使权重与打分噪声独立）。对任意 $T\ne T_{\mathrm{true}}$，至少存在一个 rooted triplet $j$，使得 $T(j)\ne T_{\mathrm{true}}(j)$。令 $p_C(j)$ 是该 triplet 上真树拓扑的期望投票率，$p_{T(j)}(j)$ 是 $T$ 所显示的少数拓扑的期望投票率，并记
 
 $$
-\boxed{\;
-\mathbb E\!\left[\mathrm{Score}_w(T^*)-\mathrm{Score}_w(T)\right]
-=\sum_{j:\,T(j)\ne T^*} w_j\,\delta_j>0\; } .
+\delta_j = p_C(j) - p_{T(j)}(j) > 0
 $$
 
-所以**任何非负外生的横向 triplet 权重都保持一致性**；权重只影响有限 $L$ 的功效，不改变总体 argmax。由 B.1，若 triplet 相互独立，最优权重为
+（由 A.3 的 JC69+MSC 正性裕度）。若在差异 triplet 中至少有一个 $w_j>0$（通常取所有 $w_j>0$），则
 
 $$
-w_j^*\propto\frac{\delta_j}{\sigma_j^2},
+\mathbb{E}[\mathrm{Score}_w(T_{\mathrm{true}})-\mathrm{Score}_w(T)]
+= \sum_{j:\,T(j)\ne T_{\mathrm{true}}(j)} w_j \delta_j > 0 .
+$$
+
+所以**在差异 triplet 上具有正权重的非负外生横向 triplet 权重保持一致性**；权重只影响有限 $L$ 的功效，不改变总体 argmax。由 B.1，若 triplet 相互独立，最优权重为
+
+$$
+w_j^{\mathrm{opt}}\propto\frac{\delta_j}{\sigma_j^2},
 \qquad
 \sigma_j^2=p_C+p_A-\delta_j^2,
 $$
