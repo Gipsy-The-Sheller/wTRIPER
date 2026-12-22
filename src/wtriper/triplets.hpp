@@ -69,37 +69,63 @@ PrecountedTriplets buildPrecountedTriplets(DataClass const& data) {
 	bool uniformW = (data.siteWeights.size() != (size_t)L); // empty -> all unit
 	const double* sw = uniformW ? nullptr : data.siteWeights.data();
 
-	for (size_t a = 0; a < n; ++a) {
+	vector<array<size_t, 3> > triples;
+	triples.reserve(n * (n - 1) * (n - 2) / 6);
+	for (size_t a = 0; a < n; ++a)
+		for (size_t b = a + 1; b < n; ++b)
+			for (size_t c = b + 1; c < n; ++c)
+				triples.push_back({ a, b, c });
+	long long nTriples = (long long)triples.size();
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 8)
+#endif
+	for (long long ti = 0; ti < nTriples; ++ti) {
+		size_t a = triples[(size_t)ti][0], b = triples[(size_t)ti][1], c = triples[(size_t)ti][2];
 		signed char const* pa = base.data() + a * (size_t)L;
-		for (size_t b = a + 1; b < n; ++b) {
-			signed char const* pb = base.data() + b * (size_t)L;
-			for (size_t c = b + 1; c < n; ++c) {
-				signed char const* pc = base.data() + c * (size_t)L;
-				double q0 = 0.0, q1 = 0.0, q2 = 0.0;
-				if (uniformW) {
-					for (index_t j = 0; j < L; ++j) {
-						int xa = pa[j], xb = pb[j], xc = pc[j];
-						if (xa < 0 || xb < 0 || xc < 0) continue;
-						if (xa == xb && xb != xc) q0 += 1.0;
-						else if (xa == xc && xa != xb) q1 += 1.0;
-						else if (xb == xc && xa != xb) q2 += 1.0;
-					}
-				}
-				else {
-					for (index_t j = 0; j < L; ++j) {
-						int xa = pa[j], xb = pb[j], xc = pc[j];
-						if (xa < 0 || xb < 0 || xc < 0) continue;
-						double w = sw[j];
-						if (xa == xb && xb != xc) q0 += w;
-						else if (xa == xc && xa != xb) q1 += w;
-						else if (xb == xc && xa != xb) q2 += w;
-					}
-				}
-				pt.canonical(a, b, c) = { q0, q1, q2 };
+		signed char const* pb = base.data() + b * (size_t)L;
+		signed char const* pc = base.data() + c * (size_t)L;
+		double q0 = 0.0, q1 = 0.0, q2 = 0.0;
+		if (uniformW) {
+			for (index_t j = 0; j < L; ++j) {
+				int xa = pa[j], xb = pb[j], xc = pc[j];
+				if (xa < 0 || xb < 0 || xc < 0) continue;
+				if (xa == xb && xb != xc) q0 += 1.0;
+				else if (xa == xc && xa != xb) q1 += 1.0;
+				else if (xb == xc && xa != xb) q2 += 1.0;
 			}
 		}
+		else {
+			for (index_t j = 0; j < L; ++j) {
+				int xa = pa[j], xb = pb[j], xc = pc[j];
+				if (xa < 0 || xb < 0 || xc < 0) continue;
+				double w = sw[j];
+				if (xa == xb && xb != xc) q0 += w;
+				else if (xa == xc && xa != xb) q1 += w;
+				else if (xb == xc && xa != xb) q2 += w;
+			}
+		}
+		pt.canonical(a, b, c) = { q0, q1, q2 };
 	}
 	return pt;
+}
+
+// Build symmetric Z^2-style triplet multiplier table from pre-counted votes.
+// Uses the same symmetric formulation as wtriper::z2Weight (weights.hpp).
+inline TripletWeights tripletWeightsFromPrecounted(PrecountedTriplets const& pt,
+                                                   double Leff = 0.0) {
+	TripletWeights tw;
+	size_t n = pt.nTaxa;
+	tw.nTaxa = n;
+	tw.w.assign(n * n * n, 0.0);
+	for (size_t a = 0; a < n; ++a)
+		for (size_t b = a + 1; b < n; ++b)
+			for (size_t c = b + 1; c < n; ++c) {
+				auto const& q = pt.canonical(a, b, c);
+				double qs = q[0] + q[1] + q[2];
+				double Le = (Leff > 0.0) ? Leff : qs;
+				tw.setSymmetric(a, b, c, z2Weight(q[0], q[1], q[2], Le));
+			}
+	return tw;
 }
 
 // Number of site votes for the rooted topology "xy|z" (x,y are the cherry).
