@@ -1,0 +1,19 @@
+# build artifacts
+bin/
+*.exe
+*.o
+*.out
+*.err
+
+# benchmark simulation data / outputs
+bench/test1/
+bench/run_sim/
+bench/run_pilot/
+bench/__pycache__/
+bench/*.tre
+bench/*.log
+bench/results*
+
+# os/editor
+.DS_Store
+Thumbs.db
