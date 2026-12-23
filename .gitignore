@@ -5,7 +5,12 @@ bin/
 *.out
 *.err
 
-# benchmark simulation data / outputs
+# local benchmark / manuscript / test workspace (not versioned)
+bench/
+manuscript/
+tests/
+
+# benchmark simulation data / outputs (legacy patterns)
 bench/test1/
 bench/run_sim/
 bench/run_pilot/

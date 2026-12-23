@@ -10,6 +10,11 @@ Draft implementation; work in progress.
 - `src/wtriper/support.hpp` — one-pass postorder DP for rooted-triplet concordance / discordance / support
 - `src/wtriper/tcf.hpp` — complete tCF1/tCF2/tCF3 annotation, NEXUS writer, ASTRAL-style blob/polytomy contraction, signed gene-flow direction (tCF2 − tCF3)
 - `src/wtriper/culength.hpp` — local-sister tripartition tCF → coalescent-unit (CU) branch lengths and species-tree substitution-unit (SU, $\Delta=\theta x/2=3\kappa x/4$) branch lengths, with NEXUS/Newick writers
+- `src/wtriper/submodel.hpp` — spectral JC69/F81/K2P/T92/F84 substitution models (closed-form $P(t)$, eigenfunctions, full triple-moment tensor, fixed-history 64-pattern likelihood)
+- `src/wtriper/eigen_su.hpp` — eigenfunction pair-correlation SU branch-length estimator (T92/F84; JC69 reduction)
+- `src/wtriper/model_votes.hpp` — model-aware rooted-triplet votes from pairwise joint base counts
+- `src/wtriper/clock_calibration.hpp` — star-limb NJ/clock projection, analytic `AAB/ABA/ABB` map, first-order $K_0$ projection, quadratic signed vote weights, and raw class-vote builders
+- `bench/bench_wtriper_weighted.cpp` — weighted greedy driver; supports `-m JC|F81|K2P|T92|F84` (default `F84`), `--vote-source model|raw`, `--clock-calib off|first-order|quadratic`
 - `src/wtriper/triper_net.hpp` — experimental TRIPER_NET: level-1 reticulation detection from asymmetric rooted-triplet votes (excess-pair / clade-pair scoring)
 - `src/wtriper/weights.hpp` — vertical (site/rate) and horizontal (triplet) weighting functions
 - `src/wtriper/triplets.hpp` — pre-counted rooted triplets + triplet-multiplier injection (`treeScoreFromPrecounted`)
@@ -35,6 +40,82 @@ g++ -std=c++20 -O2 -static -pthread -I third_party/aster2 -I src src/main.cpp -o
 g++ -std=c++20 -Ofast -march=native -static -pthread -I third_party/aster2 -I src \
     bench/bench_wtriper.cpp -o bench/bench_wtriper
 ```
+
+The weighted driver `bench_wtriper_weighted.cpp` supports model-aware rooted-triplet
+votes via
+
+```sh
+bench_wtriper_weighted <alignment> -m JC|F81|K2P|T92|F84 [-t threads] [-r starts]
+```
+
+(the default model is `F84`; `--mode-scheme equal|eigen|inv-eigen|M` and
+`--mode-weights w1,w2,w3` control the eigenmode combination, default `eigen`;
+`--triplet-weight square|centered|none` controls per-triplet confidence
+weights, default `square`; `--joint-cache FILE` caches the model-independent
+pairwise 4x4 joint counts).
+Model frequencies and the transition/transversion parameter are estimated from
+the alignment; votes are centered eigenfunction pair-correlation contrasts and
+have positive expectation for the true rooted triplet under a strict clock.
+
+### Clock calibration and signed three-taxon votes
+
+`src/wtriper/clock_calibration.hpp` implements the star-limb calibration
+derived in `manuscript/clock_calibration_votes.md`.  For a triple with limbs
+$d_1,d_2,d_3$,
+
+$$
+d_1=\frac{d_{12}+d_{13}-d_{23}}2,\quad
+d_2=\frac{d_{12}+d_{23}-d_{13}}2,\quad
+d_3=\frac{d_{13}+d_{23}-d_{12}}2,
+$$
+
+and the sister-pair $(1,2)$ clock projection is
+$d_1'=d_2'=(d_1+d_2)/2$, $d_3'=d_3$, i.e. $r_{12}=d_{12}$ and
+$r_{13}=r_{23}=(d_{13}+d_{23})/2$.  The analytic class map
+$F(d)=(p_{\mathrm{AAB}},p_{\mathrm{ABA}},p_{\mathrm{ABB}})$ is evaluated from
+the spectral fixed-history formula; at $d_1'=d_2'$ it satisfies
+$p_{\mathrm{ABA}}=p_{\mathrm{ABB}}$.
+
+The first-order induced kernel on class votes is the universal projection
+
+$$
+K_0=
+\begin{pmatrix}
+1&0&0\\
+0&\frac12&\frac12\\
+0&\frac12&\frac12
+\end{pmatrix},
+$$
+
+which keeps the winning class and averages the two discordant ones (increasing
+the winning margin by $|p_{\mathrm{ABB}}-p_{\mathrm{ABA}}|/2$).  The
+second-order correction is the signed-vote term
+$\lambda D^2$, $D=p_{\mathrm{ABB}}-p_{\mathrm{ABA}}$,
+$\lambda=b/(d_1^{\mathrm{as}})^2$, implemented as opposite-signed weights
+$w_{\mathrm{ABB}}=+\lambda D$, $w_{\mathrm{ABA}}=-\lambda D$ from the analytic
+$\Delta$-derivatives of the model probabilities.
+
+The weighted driver exposes:
+
+```sh
+# model-aware centered eigenfunction votes (default; existing behavior)
+bench_wtriper_weighted alignment.fa -m F84
+
+# raw pattern-class centered votes from pairwise same-base counts O(n^2 L + n^3)
+bench_wtriper_weighted alignment.fa --vote-source raw
+
+# first-order clock projection K0 (works with model or raw votes)
+bench_wtriper_weighted alignment.fa --vote-source raw --clock-calib first-order
+
+# first-order K0 + second-order signed-vote correction (requires raw votes)
+bench_wtriper_weighted alignment.fa --vote-source raw --clock-calib quadratic
+```
+
+The consistency proof and caveats (valid strict-clock projection
+$\tau_2>\tau_1>0$, T3-only elongation, finite-sample variance of $\hat D^2$,
+and rooted-topology identifiability) are in
+`manuscript/clock_calibration_votes.md`; the self-test is
+`tests/clock_calibration_selftest.cpp`.
 
 ## 枝长估计：CU 与 SU
 
@@ -457,3 +538,153 @@ $$
 * 一致性只看总体裕度 $\delta>0$；权重的作用是最大化有限样本非中心性 $\mu\sqrt L/\sigma$。
 * 最优权重是 Fisher / matched-filter 形式（纵向 $w(r)\propto\delta(r)/v(r)$，横向 $w_j\propto\delta_j/\sigma_j^2$）；熵与平均 Hamming 只是 label-blind 的速率代理，不能替代 Fisher 权重。
 * 数据依赖权重需要外生性/交叉拟合；若只追求一致性，任意非负外生权重均已足够。
+
+## C. 推广到 T92 / F84（推导摘要）
+
+完整推导见 `manuscript/t92_derivation.md`。核心结论：T92 与 F84 都是可逆的 4 态模型，且速率矩阵只有两个不同的非零特征值；因此 64 模式似然仍有闭式表达，且 same-base 两两投票的正裕度对任意频率/transition 偏置仍然成立。
+
+### C.1 特征分解
+
+按数据顺序 $A,C,G,T$。统一写成
+
+$$
+P_{xy}(t)=\pi_y\left[1+e^{-u t}\psi_1(x)\psi_1(y)
++e^{-v t}\big(\psi_2(x)\psi_2(y)+\psi_3(x)\psi_3(y)\big)\right],
+$$
+
+其中 $\psi_1,\psi_2,\psi_3$ 在 $L^2(\pi)$ 中正交归一。
+
+**T92**（$g=\pi_C+\pi_G$，$a=(1-g)/2$，$c=g/2$，$h=g(1-g)$，$K$ 为 transition/transversion 比）：
+
+$$
+u=\frac{2}{1+2Kh},\qquad v=\frac{K+1}{1+2Kh},\qquad \pi=(a,c,c,a),
+$$
+
+$$
+\psi_1=(1,-1,1,-1),\quad
+\psi_2=\left(\sqrt{\frac{2c}{a}},0,-\sqrt{\frac{2a}{c}},0\right),\quad
+\psi_3=\left(0,\sqrt{\frac{2a}{c}},0,-\sqrt{\frac{2c}{a}}\right).
+$$
+
+**F84**（$\pi_R=\pi_A+\pi_G$，$\pi_Y=\pi_C+\pi_T$，参数 $\kappa$：$q_{xy}=\pi_y(1+\kappa/\pi_R)$ 在 $R$ 内，$\pi_y(1+\kappa/\pi_Y)$ 在 $Y$ 内，跨 $R/Y$ 为 $\pi_y$）：
+
+$$
+r_F=2\pi_R\pi_Y+2\pi_A\pi_G\left(1+\frac{\kappa}{\pi_R}\right)
++2\pi_C\pi_T\left(1+\frac{\kappa}{\pi_Y}\right),\qquad
+u=\frac1{r_F},\quad v=\frac{\kappa+1}{r_F},
+$$
+
+$$
+\psi_1(A)=\psi_1(G)=\sqrt{\frac{\pi_Y}{\pi_R}},\quad
+\psi_1(C)=\psi_1(T)=-\sqrt{\frac{\pi_R}{\pi_Y}},
+$$
+
+$$
+\psi_2(A)=\sqrt{\frac{\pi_G}{\pi_R\pi_A}},\quad
+\psi_2(G)=-\sqrt{\frac{\pi_A}{\pi_R\pi_G}},\quad
+\psi_2(C)=\psi_2(T)=0,
+$$
+
+$$
+\psi_3(C)=\sqrt{\frac{\pi_T}{\pi_Y\pi_C}},\quad
+\psi_3(T)=-\sqrt{\frac{\pi_C}{\pi_Y\pi_T}},\quad
+\psi_3(A)=\psi_3(G)=0.
+$$
+
+T92 是 F84 在 $\pi_R=\pi_Y=1/2$、$\pi_A=\pi_T$、$\pi_C=\pi_G$、$K=1+2\kappa$ 时的特例；$g=1/2,K=1$ 退化为 JC69。
+
+### C.2 固定标记历史的 64 模式概率
+
+记 $q_1(t)=e^{-ut}$，$q_2(t)=q_3(t)=e^{-vt}$。对历史 $((A,B),C)$，$t_A=t_B=\tau_1$，$t_C=2\tau_2-\tau_1$：
+
+$$
+\frac{P_{abc}}{\pi_a\pi_b\pi_c}
+=
+1+\sum_{i<j}\sum_{r=1}^3 q_r(t_i)q_r(t_j)\,\psi_r(x_i)\psi_r(x_j)+T_3,
+$$
+
+$T_3$ 包括三阶本征矩：对 T92 为
+$\mathbb E[\psi_1\psi_2^2]=1$、$\mathbb E[\psi_1\psi_3^2]=-1$、$\mathbb E[\psi_2^3]=m$、$\mathbb E[\psi_3^3]=-m$，
+$m=\sqrt2(2g-1)/\sqrt{g(1-g)}$；
+对 F84 分别为
+$\lambda_R=\sqrt{\pi_Y/\pi_R}$、$\lambda_Y=-\sqrt{\pi_R/\pi_Y}$、
+$m_1=(\pi_Y-\pi_R)/\sqrt{\pi_R\pi_Y}$、
+$m_R=(\pi_G-\pi_A)/\sqrt{\pi_R\pi_A\pi_G}$、
+$m_Y=(\pi_T-\pi_C)/\sqrt{\pi_Y\pi_C\pi_T}$。
+完整 $T_3$ 公式见 `manuscript/t92_derivation.md`，已用矩阵指数逐项验证。
+
+### C.3 MSC 积分仍为闭式
+
+对 $e^{-A\tau_1-B\tau_2}$ 的逐项积分为
+
+$$
+\mathcal E_{C_1}(A,B)
+=e^{-As-B(s+\Delta)}
+\frac{\lambda_2}{\lambda_2+A}\frac{\lambda_2}{\lambda_2+B}
+\frac{1-e^{-(\lambda_2+A)\Delta}}{1-e^{-\lambda_2\Delta}},
+$$
+
+$$
+\mathcal E_{D}(A,B)
+=e^{-(A+B)(s+\Delta)}
+\frac{\lambda_3}{\lambda_3+A+B}\frac{\lambda_2}{\lambda_2+B},
+$$
+
+其中 $\lambda_2=2/\theta_c$，$\lambda_3=3\lambda_2$，$q_c=e^{-\lambda_2\Delta}$。于是 64 模式边际概率是有限项解析和，可直接做 profile likelihood 或得到对数似然比模式权重。
+
+### C.4 same-base 投票的正裕度一般成立
+
+对任意平稳可逆 4 态模型（含 T92/F84），星状树上有
+
+$$
+q_{AB}-q_{AC}
+=\sum_{r=1}^3 M_r\left[e^{-\lambda_r(l_A+l_B)}-e^{-\lambda_r(l_A+l_C)}\right],
+\qquad
+M_r=\sum_a\pi_a^2\psi_r(a)^2\ge0.
+$$
+
+固定历史下 $l_A=l_B=\tau_1$、$l_A+l_C=2\tau_2$，故严格为正；MSC 中深度分量 $C_2,D_1,D_2$ 逐项抵消，期望仍为 $(1-q_c)\mathbb E_{C_1}[\cdot]>0$。F84 显式系数为
+
+$$
+M_1=\frac{\pi_Y}{\pi_R}(\pi_A^2+\pi_G^2)+\frac{\pi_R}{\pi_Y}(\pi_C^2+\pi_T^2),\quad
+M_2=\frac{2\pi_A\pi_G}{\pi_R},\quad
+M_3=\frac{2\pi_C\pi_T}{\pi_Y}.
+$$
+
+T92 下 $M_1=1/2-h$，$M_2=M_3=h$，即
+
+$$
+q_{AB}-q_{AC}
+=\left(\frac12-h\right)\left(e^{-2u\tau_1}-e^{-2u\tau_2}\right)
++2h\left(e^{-2v\tau_1}-e^{-2v\tau_2}\right)>0.
+$$
+
+注意：把 $q_{AB}$ 与 $q_{AC}+q_{BC}$（24 个模式）比较可能为负，但 wTRIPER 的拓扑判定用的是 pairwise margin $q_{AB}-q_{AC}$ / $q_{AB}-q_{BC}$，二者始终为正。
+
+### C.5 ψ-相关 SU 枝长估计
+
+对本地三分类 $(A,B,C)$，定义组内均值 $\bar\psi_r^A$ 和样本相关
+
+$$
+\widehat X_r^{ij}=\frac1L\sum_\ell \bar\psi_r^i(\ell)\bar\psi_r^j(\ell).
+$$
+
+在严格钟 MSC 下，对特征率 $\lambda_r$：
+
+$$
+\overline X_r^{AB}=\frac{e^{-2\lambda_r s}}{1+2\lambda_r/\lambda_2},\qquad
+\overline X_r^{AC}=\frac{e^{-2\lambda_r(s+\Delta)}}{1+2\lambda_r/\lambda_2},
+$$
+
+因此
+
+$$
+\widehat\Delta_r=\frac{1}{2\lambda_r}\log\frac{\widehat X_r^{AB}}{\widehat X_r^{AC}},
+\qquad r=1,2,3.
+$$
+
+$r=1$ 用特征率 $u$，$r=2,3$ 用 $v$；T92/F84 各有三个 mode，JC69 时 $\lambda_1=\lambda_2=\lambda_3=4/3$，退化为现有 Fourier SU 估计。实现见 `src/wtriper/submodel.hpp` 与 `src/wtriper/eigen_su.hpp`。
+
+### C.6 边界
+
+上述正性与 SU 估计依赖严格钟（姐妹枝等长）；SR201 的 lineage-specific Gamma rate multipliers 会破坏这一条件，F84/T92 本身不能解决非严格钟；SR201 实际碱基频率也不满足 T92 的 strand symmetry，但 F84 可以吸收任意频率。

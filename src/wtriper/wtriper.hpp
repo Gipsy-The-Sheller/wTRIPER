@@ -9,6 +9,9 @@
 //   support.hpp   : postorder DP for rooted-triplet concordance/discordance/support
 //   tcf.hpp       : complete tCF1/tCF2/tCF3 annotation + NEXUS/blob writers
 //   culength.hpp  : local-sister tCF -> coalescent-unit (CU) and species-tree substitution-unit (SU) branch lengths
+//   submodel.hpp  : spectral JC69/F81/K2P/T92/F84 substitution models and 64-pattern likelihood
+//   eigen_su.hpp  : psi-correlation SU branch lengths (T92/F84/JC reduction)
+//   model_votes.hpp: model-aware rooted-triplet votes from pairwise joint counts
 //   triper_net.hpp: experimental level-1 reticulation detection (TRIPER_NET)
 //   root_move.hpp : BigPulleyMove (geometric-decay extended root-reset operator)
 
@@ -19,6 +22,10 @@
 #include "support.hpp"
 #include "tcf.hpp"
 #include "culength.hpp"
+#include "submodel.hpp"
+#include "eigen_su.hpp"
+#include "model_votes.hpp"
+#include "clock_calibration.hpp"
 #include "triper_net.hpp"
 #include "root_move.hpp"
 
